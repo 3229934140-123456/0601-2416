@@ -8,6 +8,8 @@ import {
   mockAlerts, mockDailyStatistics, mockFloorZones
 } from './mockData'
 import { statisticsService } from '@/services/statisticsService'
+import { approvalService } from '@/services/approvalService'
+import { maintenanceService } from '@/services/maintenanceService'
 import dayjs from 'dayjs'
 
 export function initializeMockData(): void {
@@ -126,6 +128,49 @@ export function initializeMockData(): void {
     statisticsService.generateDailyStatistics(date)
   }
 
+  if (cleaningSchedules.length > 0 && employees.length > 0) {
+    const schedule = cleaningSchedules[0]
+    const employee = employees.find(e => e.role === 'housekeeper')
+    if (schedule && employee) {
+      approvalService.requestAdjustment(
+        'cleaning',
+        schedule.id,
+        employee.id,
+        { startTime: dayjs(schedule.startTime).add(2, 'hour').format('HH:mm'), notes: '客人要求延后清洁' },
+        '客人要求下午清洁，上午不方便'
+      )
+    }
+  }
+
+  if (assignments.length > 0 && employees.length > 0) {
+    const assignment = assignments[0]
+    const employee = employees.find(e => e.role === 'waiter')
+    if (assignment && employee) {
+      approvalService.requestAdjustment(
+        'banquet',
+        assignment.id,
+        employee.id,
+        { role: 'catering' },
+        '我更擅长餐饮准备，请求调整分工'
+      )
+    }
+  }
+
+  if (spareParts.length > 0 && employees.length > 0) {
+    const engineer = employees.find(e => e.role === 'engineer')
+    const lowStockParts = spareParts.filter(p => p.quantity <= p.reorderLevel)
+    lowStockParts.slice(0, 2).forEach(part => {
+      if (engineer) {
+        maintenanceService.createPurchaseRequest(
+          part.id,
+          part.reorderLevel * 3,
+          `库存不足，当前${part.quantity}个，低于警戒线${part.reorderLevel}个`,
+          engineer.id
+        )
+      }
+    })
+  }
+
   console.log('Mock data initialized successfully')
   console.log('- Rooms:', rooms.length)
   console.log('- Guests:', guests.length)
@@ -133,6 +178,8 @@ export function initializeMockData(): void {
   console.log('- Employees:', employees.length)
   console.log('- Banquets:', banquets.length)
   console.log('- Equipment:', equipment.length)
+  console.log('- Purchase Requests:', db.getAll('purchaseRequests').length)
+  console.log('- Adjustment Requests:', db.getAll('adjustmentRequests').length)
 }
 
 export function getCurrentUser() {

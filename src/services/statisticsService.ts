@@ -1,17 +1,68 @@
 import dayjs from 'dayjs'
 import { db } from '@/store/database'
-import type { DailyStatistics, HeatMapData, FloorZone } from '@/types'
+import type { DailyStatistics, HeatMapData, FloorZone, Booking } from '@/types'
 
 export class StatisticsService {
-  generateDailyStatistics(date: string): DailyStatistics {
-    const bookings = db.find('bookings', b =>
-      dayjs(b.checkInDate).isSame(date, 'day') ||
-      dayjs(b.checkOutDate).isSame(date, 'day')
-    )
+  private isDateInStay(booking: Booking, date: string): boolean {
+    const checkIn = dayjs(booking.checkInDate).startOf('day')
+    const checkOut = dayjs(booking.checkOutDate).startOf('day')
+    const target = dayjs(date).startOf('day')
+    return target.isAfter(checkIn.subtract(1, 'day')) && target.isBefore(checkOut.add(1, 'day'))
+  }
 
-    const checkedInBookings = bookings.filter(b => b.status === 'checked_in')
+  private calculateDailyRoomRevenue(booking: Booking, date: string): number {
+    const checkIn = dayjs(booking.checkInDate).startOf('day')
+    const checkOut = dayjs(booking.checkOutDate).startOf('day')
+    const totalNights = checkOut.diff(checkIn, 'day')
+    if (totalNights <= 0) return booking.totalPrice
+    const dailyRate = booking.totalPrice / totalNights
+    const target = dayjs(date).startOf('day')
+    if (target.isSame(checkIn, 'day') || target.isSame(checkOut, 'day')) {
+      return Math.round(dailyRate * 100) / 100
+    }
+    if (target.isAfter(checkIn) && target.isBefore(checkOut)) {
+      return Math.round(dailyRate * 100) / 100
+    }
+    return 0
+  }
+
+  private getOccupiedRoomCount(date: string): number {
+    const bookings = db.getAll('bookings')
+    const occupiedRoomIds = new Set<string>()
+    
+    for (const booking of bookings) {
+      if (booking.status === 'cancelled') continue
+      if (booking.status === 'confirmed' && dayjs(booking.checkInDate).isAfter(date, 'day')) continue
+      if (this.isDateInStay(booking, date)) {
+        occupiedRoomIds.add(booking.roomId)
+      }
+    }
+    
+    return occupiedRoomIds.size
+  }
+
+  private getActiveBookingsCount(date: string): number {
+    const bookings = db.getAll('bookings')
+    return bookings.filter(b => 
+      b.status !== 'cancelled' && this.isDateInStay(b, date)
+    ).length
+  }
+
+  generateDailyStatistics(date: string): DailyStatistics {
     const rooms = db.getAll('rooms')
-    const occupancyRate = (checkedInBookings.length / rooms.length) * 100
+    const occupiedRoomCount = this.getOccupiedRoomCount(date)
+    const occupancyRate = rooms.length > 0 ? (occupiedRoomCount / rooms.length) * 100 : 0
+    const activeBookingsCount = this.getActiveBookingsCount(date)
+
+    const allBookings = db.getAll('bookings')
+    const stayBookings = allBookings.filter(b => 
+      b.status !== 'cancelled' && this.isDateInStay(b, date)
+    )
+    const roomRevenue = stayBookings.reduce((sum, b) => sum + this.calculateDailyRoomRevenue(b, date), 0)
+
+    const newBookingsCount = allBookings.filter(b =>
+      dayjs(b.checkInDate).isSame(date, 'day') && b.status !== 'cancelled'
+    ).length
 
     const restaurantOrders = db.find('restaurantOrders', o =>
       dayjs(o.createdAt).isSame(date, 'day') && o.status === 'paid'
@@ -27,10 +78,6 @@ export class StatisticsService {
       dayjs(r.startTime).isSame(date, 'day') && r.status !== 'cancelled'
     )
     const facilityRevenue = facilityReservations.length * 200
-
-    const roomRevenue = bookings
-      .filter(b => b.status === 'checked_in' || b.status === 'checked_out')
-      .reduce((sum, b) => sum + b.totalPrice, 0)
 
     const totalRevenue = roomRevenue + restaurantRevenue + banquetRevenue + facilityRevenue
 
@@ -59,11 +106,11 @@ export class StatisticsService {
       occupancyRate: Math.round(occupancyRate * 10) / 10,
       avgBanquetSpending: Math.round(avgBanquetSpending),
       equipmentUtilization,
-      roomRevenue,
+      roomRevenue: Math.round(roomRevenue * 100) / 100,
       restaurantRevenue,
       banquetRevenue,
       facilityRevenue,
-      totalBookings: bookings.length,
+      totalBookings: activeBookingsCount,
       totalBanquets: banquets.length,
       totalRestaurantOrders: restaurantOrders.length
     }

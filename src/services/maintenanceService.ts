@@ -1,6 +1,6 @@
 import dayjs from 'dayjs'
 import { db } from '@/store/database'
-import type { Equipment, MaintenanceWorkOrder, SparePart } from '@/types'
+import type { Equipment, MaintenanceWorkOrder, SparePart, PurchaseRequest } from '@/types'
 
 export class MaintenanceService {
   generateWorkOrders(): MaintenanceWorkOrder[] {
@@ -210,6 +210,148 @@ export class MaintenanceService {
     }
 
     return baseCosts[equipmentType]?.[orderType] || 2000
+  }
+
+  createPurchaseRequest(
+    partId: string,
+    quantity: number,
+    reason: string,
+    requesterId: string
+  ): PurchaseRequest | null {
+    const part = db.getById('spareParts', partId)
+    if (!part) return null
+
+    const totalCost = Math.round(part.unitPrice * quantity * 1.15 * 100) / 100
+
+    const supervisors = db.find('employees', e => e.role === 'manager')
+    const approver = supervisors.find(e => e.department === '工程部') || supervisors[0]
+
+    const request = db.add('purchaseRequests', {
+      partId,
+      partName: part.name,
+      quantity,
+      unitPrice: part.unitPrice,
+      totalCost,
+      reason,
+      requesterId,
+      approverId: approver?.id,
+      status: 'pending',
+      createdAt: dayjs().toISOString()
+    }) as PurchaseRequest
+
+    return request
+  }
+
+  approvePurchaseRequest(requestId: string, approverId: string, comments?: string): boolean {
+    const request = db.getById('purchaseRequests', requestId)
+    if (!request || request.status !== 'pending') return false
+
+    db.update('purchaseRequests', requestId, {
+      status: 'approved',
+      approvedAt: dayjs().toISOString(),
+      comments
+    })
+
+    return true
+  }
+
+  rejectPurchaseRequest(requestId: string, approverId: string, comments?: string): boolean {
+    const request = db.getById('purchaseRequests', requestId)
+    if (!request || request.status !== 'pending') return false
+
+    db.update('purchaseRequests', requestId, {
+      status: 'rejected',
+      comments
+    })
+
+    return true
+  }
+
+  completePurchaseRequest(requestId: string): boolean {
+    const request = db.getById('purchaseRequests', requestId)
+    if (!request || request.status !== 'approved') return false
+
+    const part = db.getById('spareParts', request.partId)
+    if (part) {
+      db.update('spareParts', request.partId, {
+        quantity: part.quantity + request.quantity
+      })
+    }
+
+    db.update('purchaseRequests', requestId, {
+      status: 'completed',
+      completedAt: dayjs().toISOString()
+    })
+
+    return true
+  }
+
+  getPurchaseRequests(status?: string): PurchaseRequest[] {
+    if (status) {
+      return db.find('purchaseRequests', r => r.status === status)
+    }
+    return db.getAll('purchaseRequests')
+  }
+
+  getMyPurchaseRequests(requesterId: string): PurchaseRequest[] {
+    return db.find('purchaseRequests', r => r.requesterId === requesterId)
+  }
+
+  getMonthlyMaintenanceCost(year: number, month: number): {
+    totalCost: number
+    partsCost: number
+    laborCost: number
+    partsUsed: { name: string; quantity: number; cost: number }[]
+  } {
+    const startDate = dayjs(`${year}-${month.toString().padStart(2, '0')}-01`)
+    const endDate = startDate.endOf('month')
+
+    const workOrders = db.find('maintenanceWorkOrders', w =>
+      w.status === 'completed' &&
+      dayjs(w.completedAt).isAfter(startDate.subtract(1, 'day')) &&
+      dayjs(w.completedAt).isBefore(endDate.add(1, 'day'))
+    )
+
+    const totalCost = workOrders.reduce((sum, w) => sum + (w.actualCost || 0), 0)
+
+    const partsMap = new Map<string, { name: string; quantity: number; cost: number }>()
+    let partsCost = 0
+
+    for (const order of workOrders) {
+      for (const partUsed of order.partsUsed) {
+        const part = db.getById('spareParts', partUsed.partId)
+        if (part) {
+          const existing = partsMap.get(partUsed.partId)
+          const cost = part.unitPrice * partUsed.quantity
+          if (existing) {
+            existing.quantity += partUsed.quantity
+            existing.cost += cost
+          } else {
+            partsMap.set(partUsed.partId, {
+              name: part.name,
+              quantity: partUsed.quantity,
+              cost
+            })
+          }
+          partsCost += cost
+        }
+      }
+    }
+
+    const laborCost = totalCost - partsCost
+
+    return {
+      totalCost: Math.round(totalCost * 100) / 100,
+      partsCost: Math.round(partsCost * 100) / 100,
+      laborCost: Math.round(laborCost * 100) / 100,
+      partsUsed: Array.from(partsMap.values())
+    }
+  }
+
+  getWorkOrdersByDepartment(department: string): MaintenanceWorkOrder[] {
+    const teams = db.find('engineeringTeams', t => t.specialty.includes(department))
+    const teamIds = teams.map(t => t.id)
+    return db.find('maintenanceWorkOrders', w => teamIds.includes(w.assignedTeamId))
   }
 }
 

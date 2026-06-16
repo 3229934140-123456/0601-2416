@@ -31,12 +31,14 @@ import {
   HeatMapOutlined,
   FieldTimeOutlined,
   RiseOutlined,
-  CoffeeOutlined
+  CoffeeOutlined,
+  WarningOutlined
 } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import type { Dayjs } from 'dayjs'
 import dayjs from 'dayjs'
 import { db } from '@/store/database'
+import { facilityService } from '@/services/facilityService'
 import type { FitnessFacility, FacilityReservation, FacilityStatus } from '@/types'
 
 const { Title, Text } = Typography
@@ -81,6 +83,7 @@ const statusBgColors: Record<FacilityStatus, string> = {
 
 const reservationStatusColors: Record<FacilityReservation['status'], string> = {
   confirmed: 'blue',
+  in_use: 'purple',
   completed: 'green',
   cancelled: 'red',
   no_show: 'orange'
@@ -88,6 +91,7 @@ const reservationStatusColors: Record<FacilityReservation['status'], string> = {
 
 const reservationStatusLabels: Record<FacilityReservation['status'], string> = {
   confirmed: '已确认',
+  in_use: '使用中',
   completed: '已完成',
   cancelled: '已取消',
   no_show: '未到场'
@@ -151,18 +155,23 @@ function Facilities() {
     }
     let totalCapacity = 0
     let totalOccupancy = 0
+    let overCapacityCount = 0
 
     facilities.forEach(facility => {
       counts[facility.status]++
       totalCapacity += facility.capacity
       totalOccupancy += facility.currentOccupancy
+      if (facility.currentOccupancy > facility.capacity) {
+        overCapacityCount++
+      }
     })
 
     return {
       counts,
       totalCapacity,
       totalOccupancy,
-      occupancyRate: totalCapacity > 0 ? Math.round((totalOccupancy / totalCapacity) * 100) : 0
+      occupancyRate: totalCapacity > 0 ? Math.round((totalOccupancy / totalCapacity) * 100) : 0,
+      overCapacityCount
     }
   }, [facilities])
 
@@ -185,17 +194,24 @@ function Facilities() {
   const handleConfirmOccupancy = () => {
     if (!selectedFacility) return
 
-    if (newOccupancy < 0 || newOccupancy > selectedFacility.capacity) {
-      message.error(`人数必须在 0 到 ${selectedFacility.capacity} 之间`)
+    if (newOccupancy < 0) {
+      message.error('人数不能为负数')
       return
     }
+
+    const isOverCapacity = newOccupancy > selectedFacility.capacity
 
     const success = db.update('fitnessFacilities', selectedFacility.id, {
       currentOccupancy: newOccupancy
     })
 
     if (success) {
-      message.success('人数更新成功')
+      facilityService.checkOvercapacity()
+      if (isOverCapacity) {
+        message.warning(`人数更新成功，当前已超载 ${newOccupancy - selectedFacility.capacity} 人`)
+      } else {
+        message.success('人数更新成功')
+      }
       setOccupancyModalVisible(false)
       loadData()
     } else {
@@ -225,51 +241,58 @@ function Facilities() {
         return
       }
 
-      const conflictingReservations = db.find('facilityReservations', r =>
-        r.facilityId === values.facilityId &&
-        r.status === 'confirmed' &&
-        !(endTime <= r.startTime || startTime >= r.endTime)
-      )
-
-      if (conflictingReservations.length > 0) {
-        message.error('该时段已被预约，请选择其他时间')
+      if (values.numberOfPeople > facility.capacity) {
+        message.error(`预约人数 ${values.numberOfPeople} 人超过设施容量 ${facility.capacity} 人`)
         return
       }
 
-      const newReservation: Omit<FacilityReservation, 'id'> = {
-        facilityId: values.facilityId,
-        guestName: values.guestName,
+      const hasCapacity = facilityService.checkCapacity(
+        values.facilityId,
         startTime,
         endTime,
-        status: 'confirmed',
-        numberOfPeople: values.numberOfPeople,
-        createdAt: dayjs().toISOString()
+        values.numberOfPeople
+      )
+
+      if (!hasCapacity) {
+        message.error('该时段容量不足，请减少人数或选择其他时间')
+        return
       }
 
-      db.add('facilityReservations', newReservation)
-      message.success('预约创建成功')
-      setModalVisible(false)
-      form.resetFields()
-      loadData()
+      const reservation = facilityService.createReservation(
+        values.facilityId,
+        values.guestName,
+        startTime,
+        endTime,
+        values.numberOfPeople
+      )
+
+      if (reservation) {
+        message.success('预约创建成功')
+        setModalVisible(false)
+        form.resetFields()
+        loadData()
+      } else {
+        message.error('预约创建失败，请重试')
+      }
     } catch (error) {
       console.error('Failed to create reservation:', error)
     }
   }
 
-  const handleConfirmReservation = (id: string) => {
-    const success = db.update('facilityReservations', id, { status: 'confirmed' })
+  const handleConfirmUsage = (id: string) => {
+    const success = facilityService.confirmUsage(id)
     if (success) {
-      message.success('预约已确认')
+      message.success('已确认使用，占用人数已更新')
       loadData()
     } else {
-      message.error('操作失败')
+      message.error('确认使用失败')
     }
   }
 
   const handleCompleteReservation = (id: string) => {
-    const success = db.update('facilityReservations', id, { status: 'completed' })
+    const success = facilityService.completeReservation(id)
     if (success) {
-      message.success('预约已完成')
+      message.success('预约已完成，占用人数已更新')
       loadData()
     } else {
       message.error('操作失败')
@@ -277,12 +300,12 @@ function Facilities() {
   }
 
   const handleCancelReservation = (id: string) => {
-    const success = db.update('facilityReservations', id, { status: 'cancelled' })
+    const success = facilityService.cancelReservation(id)
     if (success) {
-      message.success('预约已取消')
+      message.success('预约已取消，占用人数已更新')
       loadData()
     } else {
-      message.error('操作失败')
+      message.error('取消失败')
     }
   }
 
@@ -334,7 +357,7 @@ function Facilities() {
     {
       title: '操作',
       key: 'actions',
-      width: 200,
+      width: 280,
       render: (_, record) => (
         <Space size="small">
           {record.status === 'confirmed' && (
@@ -343,9 +366,9 @@ function Facilities() {
                 type="link"
                 size="small"
                 icon={<CheckCircleOutlined />}
-                onClick={() => handleCompleteReservation(record.id)}
+                onClick={() => handleConfirmUsage(record.id)}
               >
-                完成
+                确认使用
               </Button>
               <Popconfirm
                 title="确定要取消此预约吗？"
@@ -364,15 +387,32 @@ function Facilities() {
               </Popconfirm>
             </>
           )}
-          {record.status !== 'completed' && record.status !== 'cancelled' && (
-            <Button
-              type="link"
-              size="small"
-              icon={<EyeOutlined />}
-              onClick={() => handleConfirmReservation(record.id)}
-            >
-              确认
-            </Button>
+          {record.status === 'in_use' && (
+            <>
+              <Button
+                type="link"
+                size="small"
+                icon={<CheckCircleOutlined />}
+                onClick={() => handleCompleteReservation(record.id)}
+              >
+                完成
+              </Button>
+              <Popconfirm
+                title="确定要取消此预约吗？取消后将减少占用人数。"
+                onConfirm={() => handleCancelReservation(record.id)}
+                okText="确定"
+                cancelText="取消"
+              >
+                <Button
+                  type="link"
+                  size="small"
+                  danger
+                  icon={<CloseOutlined />}
+                >
+                  取消
+                </Button>
+              </Popconfirm>
+            </>
           )}
         </Space>
       )
@@ -412,6 +452,29 @@ function Facilities() {
         </Col>
       </Row>
 
+      {statistics.overCapacityCount > 0 && (
+        <Card 
+          style={{ 
+            marginBottom: 24, 
+            backgroundColor: 'rgba(255, 77, 79, 0.1)', 
+            border: '1px solid #ff4d4f' 
+          }}
+          bodyStyle={{ padding: '12px 24px' }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <WarningOutlined style={{ fontSize: 24, color: '#ff4d4f' }} />
+            <div>
+              <div style={{ fontWeight: 'bold', color: '#ff4d4f', fontSize: 16 }}>
+                超载预警：{statistics.overCapacityCount} 个设施超载
+              </div>
+              <div style={{ color: '#ff7875', fontSize: 12 }}>
+                请及时疏导人员，避免安全隐患
+              </div>
+            </div>
+          </div>
+        </Card>
+      )}
+
       <Card
         title="设施概览"
         style={{ marginBottom: 24 }}
@@ -426,19 +489,20 @@ function Facilities() {
             const occupancyPercentage = facility.capacity > 0
               ? Math.round((facility.currentOccupancy / facility.capacity) * 100)
               : 0
+            const isOverCapacity = facility.currentOccupancy > facility.capacity
             return (
               <Col xs={24} sm={12} md={8} lg={6} xl={4} key={facility.id}>
                 <Card
                   hoverable
                   style={{
-                    backgroundColor: statusBgColors[facility.status],
-                    borderTop: `3px solid ${statusColors[facility.status]}`
+                    backgroundColor: isOverCapacity ? 'rgba(255, 77, 79, 0.1)' : statusBgColors[facility.status],
+                    borderTop: `3px solid ${isOverCapacity ? '#ff4d4f' : statusColors[facility.status]}`
                   }}
                   bodyStyle={{ padding: 16 }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <div style={{ color: statusColors[facility.status] }}>
+                      <div style={{ color: isOverCapacity ? '#ff4d4f' : statusColors[facility.status] }}>
                         {facilityTypeIcons[facility.type]}
                       </div>
                       <div>
@@ -448,26 +512,53 @@ function Facilities() {
                         </div>
                       </div>
                     </div>
-                    <Tag color={statusColors[facility.status]} style={{ margin: 0 }}>
-                      {statusLabels[facility.status]}
+                    <Tag color={isOverCapacity ? 'red' : statusColors[facility.status]} style={{ margin: 0 }}>
+                      {isOverCapacity ? '超载' : statusLabels[facility.status]}
                     </Tag>
                   </div>
 
                   <Divider style={{ margin: '8px 0' }} />
 
                   <div style={{ marginBottom: 12 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                      <Text type="secondary">当前人数/容量</Text>
-                      <Text strong>
-                        {facility.currentOccupancy}/{facility.capacity}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
+                      <Text type="secondary">当前占用</Text>
+                      <Text strong style={{ fontSize: 18, color: isOverCapacity ? '#ff4d4f' : undefined }}>
+                        {facility.currentOccupancy}
+                        <Text type="secondary" style={{ fontSize: 14 }}>/{facility.capacity} 人</Text>
                       </Text>
                     </div>
+                    {isOverCapacity && (
+                      <div style={{ 
+                        color: '#ff4d4f', 
+                        fontSize: 12, 
+                        marginBottom: 8,
+                        fontWeight: 'bold',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 4
+                      }}>
+                        <WarningOutlined />
+                        超载 {facility.currentOccupancy - facility.capacity} 人
+                      </div>
+                    )}
                     <Progress
-                      percent={occupancyPercentage}
+                      percent={Math.min(occupancyPercentage, 100)}
                       showInfo={false}
-                      strokeColor={getProgressColor(occupancyPercentage)}
+                      strokeColor={isOverCapacity ? '#ff4d4f' : getProgressColor(occupancyPercentage)}
                       size="small"
                     />
+                    <div style={{ textAlign: 'right', marginTop: 4 }}>
+                      <Text 
+                        type="secondary" 
+                        style={{ 
+                          fontSize: 12, 
+                          color: isOverCapacity ? '#ff4d4f' : undefined,
+                          fontWeight: isOverCapacity ? 'bold' : 'normal'
+                        }}
+                      >
+                        {occupancyPercentage}%
+                      </Text>
+                    </div>
                   </div>
 
                   <div style={{ marginBottom: 12 }}>
@@ -487,7 +578,7 @@ function Facilities() {
                       onClick={() => handleViewReservations(facility)}
                       style={{ width: '100%' }}
                     >
-                      查看预约 ({facility.reservations.filter(r => r.status === 'confirmed').length})
+                      查看预约 ({facility.reservations.filter(r => r.status === 'confirmed' || r.status === 'in_use').length})
                     </Button>
                     <Button
                       size="small"
@@ -617,17 +708,30 @@ function Facilities() {
             </div>
             <div style={{ marginBottom: 16 }}>
               <Text type="secondary">当前人数：</Text>
-              <Text strong>{selectedFacility.currentOccupancy} 人</Text>
+              <Text strong 
+                style={{ 
+                  color: selectedFacility.currentOccupancy > selectedFacility.capacity ? '#ff4d4f' : undefined 
+                }}
+              >
+                {selectedFacility.currentOccupancy} 人
+              </Text>
+              {selectedFacility.currentOccupancy > selectedFacility.capacity && (
+                <Tag color="red" style={{ marginLeft: 8 }}>
+                  超载
+                </Tag>
+              )}
             </div>
             <div>
               <Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>新人数：</Text>
               <InputNumber
                 min={0}
-                max={selectedFacility.capacity}
                 value={newOccupancy}
                 onChange={(value) => setNewOccupancy(value as number)}
                 style={{ width: '100%' }}
               />
+              <Text type="secondary" style={{ fontSize: 12, marginTop: 8, display: 'block' }}>
+                提示：可设置超过容量的人数以测试超载预警功能
+              </Text>
             </div>
           </div>
         )}

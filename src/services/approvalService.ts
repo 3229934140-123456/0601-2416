@@ -1,6 +1,9 @@
 import dayjs from 'dayjs'
 import { db } from '@/store/database'
-import type { ApprovalRequest, AdjustmentRequest, ScheduleStatus, ApprovalStatus } from '@/types'
+import type {
+  ApprovalRequest, AdjustmentRequest, ScheduleStatus, ApprovalStatus,
+  CleaningSchedule, BanquetServiceAssignment, ChefSchedule, MaintenanceWorkOrder
+} from '@/types'
 
 export class ApprovalService {
   submitForApproval(
@@ -103,13 +106,34 @@ export class ApprovalService {
     return true
   }
   
+  private getOriginalData(scheduleType: string, scheduleId: string): Record<string, any> {
+    let original: any = null
+    if (scheduleType === 'cleaning') {
+      original = db.getById('cleaningSchedules', scheduleId)
+    } else if (scheduleType === 'banquet') {
+      original = db.getById('banquetServiceAssignments', scheduleId)
+    } else if (scheduleType === 'chef') {
+      original = db.getById('chefSchedules', scheduleId)
+    } else if (scheduleType === 'maintenance') {
+      original = db.getById('maintenanceWorkOrders', scheduleId)
+    }
+    return original || {}
+  }
+
+  private getDepartmentByType(scheduleType: string): 'front_office' | 'food_beverage' {
+    if (scheduleType === 'cleaning') return 'front_office'
+    if (scheduleType === 'banquet' || scheduleType === 'chef') return 'food_beverage'
+    return 'front_office'
+  }
+
   requestAdjustment(
-    scheduleType: 'cleaning' | 'banquet' | 'chef',
+    scheduleType: 'cleaning' | 'banquet' | 'chef' | 'maintenance',
     scheduleId: string,
     employeeId: string,
     requestedChanges: Record<string, any>,
     reason: string
   ): AdjustmentRequest {
+    const originalData = this.getOriginalData(scheduleType, scheduleId)
     const supervisors = db.find('employees', e => e.role === 'manager')
     const supervisor = supervisors[0]
     
@@ -117,6 +141,7 @@ export class ApprovalService {
       scheduleType,
       scheduleId,
       employeeId,
+      originalData,
       requestedChanges,
       reason,
       status: 'pending',
@@ -124,7 +149,8 @@ export class ApprovalService {
       createdAt: dayjs().toISOString()
     }) as AdjustmentRequest
     
-    this.submitForApproval('adjustment', adjustment.id, employeeId, 'front_office')
+    const dept = this.getDepartmentByType(scheduleType)
+    this.submitForApproval('adjustment', adjustment.id, employeeId, dept)
     
     return adjustment
   }
@@ -147,7 +173,38 @@ export class ApprovalService {
         ...requestedChanges,
         status: 'adjusted' as ScheduleStatus
       })
+    } else if (scheduleType === 'maintenance') {
+      db.update('maintenanceWorkOrders', scheduleId, {
+        ...requestedChanges
+      })
     }
+  }
+  
+  rejectAdjustment(adjustmentId: string, supervisorId: string, comments?: string): boolean {
+    const adjustment = db.getById('adjustmentRequests', adjustmentId)
+    if (!adjustment || adjustment.status !== 'pending') return false
+    
+    db.update('adjustmentRequests', adjustmentId, {
+      status: 'rejected',
+      supervisorComments: comments,
+      reviewedAt: dayjs().toISOString()
+    })
+    
+    return true
+  }
+
+  approveAdjustment(adjustmentId: string, supervisorId: string, comments?: string): boolean {
+    const adjustment = db.getById('adjustmentRequests', adjustmentId)
+    if (!adjustment || adjustment.status !== 'pending') return false
+    
+    db.update('adjustmentRequests', adjustmentId, {
+      status: 'approved',
+      supervisorComments: comments,
+      reviewedAt: dayjs().toISOString()
+    })
+    
+    this.applyAdjustment(adjustment)
+    return true
   }
   
   confirmSchedule(scheduleType: 'cleaning' | 'banquet' | 'chef', scheduleId: string, employeeId: string): boolean {

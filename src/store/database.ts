@@ -4,7 +4,7 @@ import type {
   FitnessFacility, FacilityReservation, Employee, Shift, CleaningSchedule,
   BanquetServiceAssignment, ChefSchedule, ApprovalRequest, AdjustmentRequest,
   Equipment, MaintenanceWorkOrder, SparePart, EngineeringTeam, Alert,
-  DailyStatistics, HeatMapData, FloorZone
+  DailyStatistics, HeatMapData, FloorZone, PurchaseRequest
 } from '@/types'
 
 export class Database {
@@ -33,6 +33,7 @@ export class Database {
     alerts: Alert[]
     dailyStatistics: DailyStatistics[]
     floorZones: FloorZone[]
+    purchaseRequests: PurchaseRequest[]
   }
 
   private constructor() {
@@ -59,7 +60,8 @@ export class Database {
       engineeringTeams: [],
       alerts: [],
       dailyStatistics: [],
-      floorZones: []
+      floorZones: [],
+      purchaseRequests: []
     }
   }
 
@@ -75,7 +77,12 @@ export class Database {
   }
 
   getAll<K extends keyof typeof this.data>(table: K): typeof this.data[K] {
-    return JSON.parse(JSON.stringify(this.data[table]))
+    const data = this.data[table]
+    if (!data) {
+      console.warn(`Table ${String(table)} not found, returning empty array`)
+      return [] as typeof this.data[K]
+    }
+    return JSON.parse(JSON.stringify(data))
   }
 
   getById<K extends keyof typeof this.data>(table: K, id: string): typeof this.data[K][number] | undefined {
@@ -138,7 +145,34 @@ export class Database {
     try {
       const saved = localStorage.getItem('hotel_database')
       if (saved) {
-        this.data = JSON.parse(saved)
+        const savedData = JSON.parse(saved)
+        this.data = {
+          rooms: [],
+          guests: [],
+          bookings: [],
+          dishes: [],
+          restaurantOrders: [],
+          banquetHalls: [],
+          banquetBookings: [],
+          fitnessFacilities: [],
+          facilityReservations: [],
+          employees: [],
+          shifts: [],
+          cleaningSchedules: [],
+          banquetServiceAssignments: [],
+          chefSchedules: [],
+          approvalRequests: [],
+          adjustmentRequests: [],
+          equipment: [],
+          maintenanceWorkOrders: [],
+          spareParts: [],
+          engineeringTeams: [],
+          alerts: [],
+          dailyStatistics: [],
+          floorZones: [],
+          purchaseRequests: [],
+          ...savedData
+        }
       }
     } catch (e) {
       console.error('Failed to load database:', e)
@@ -170,7 +204,8 @@ export class Database {
       engineeringTeams: [],
       alerts: [],
       dailyStatistics: [],
-      floorZones: []
+      floorZones: [],
+      purchaseRequests: []
     }
   }
 

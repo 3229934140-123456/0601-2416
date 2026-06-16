@@ -110,7 +110,7 @@ export interface FacilityReservation {
   guestName: string
   startTime: string
   endTime: string
-  status: 'confirmed' | 'completed' | 'cancelled' | 'no_show'
+  status: 'confirmed' | 'in_use' | 'completed' | 'cancelled' | 'no_show'
   numberOfPeople: number
   createdAt: string
 }
@@ -192,13 +192,15 @@ export interface ApprovalRequest {
 
 export interface AdjustmentRequest {
   id: string
-  scheduleType: 'cleaning' | 'banquet' | 'chef'
+  scheduleType: 'cleaning' | 'banquet' | 'chef' | 'maintenance'
   scheduleId: string
   employeeId: string
+  originalData: Record<string, any>
   requestedChanges: Record<string, any>
   reason: string
   status: 'pending' | 'approved' | 'rejected'
   supervisorId?: string
+  supervisorComments?: string
   createdAt: string
   reviewedAt?: string
 }
@@ -240,6 +242,23 @@ export interface SparePart {
   reorderLevel: number
   unitPrice: number
   supplier: string
+}
+
+export interface PurchaseRequest {
+  id: string
+  partId: string
+  partName: string
+  quantity: number
+  unitPrice: number
+  totalCost: number
+  reason: string
+  requesterId: string
+  approverId?: string
+  status: 'pending' | 'approved' | 'rejected' | 'completed'
+  createdAt: string
+  approvedAt?: string
+  completedAt?: string
+  comments?: string
 }
 
 export interface EngineeringTeam {

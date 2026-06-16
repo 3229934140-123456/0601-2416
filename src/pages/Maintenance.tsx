@@ -18,7 +18,9 @@ import {
   Popconfirm,
   Row,
   Col,
-  Descriptions
+  Descriptions,
+  Switch,
+  Statistic
 } from 'antd'
 import {
   PlusOutlined,
@@ -29,13 +31,27 @@ import {
   ReloadOutlined,
   ShoppingCartOutlined,
   HistoryOutlined,
-  ToolOutlined
+  ToolOutlined,
+  InboxOutlined,
+  CheckOutlined,
+  CloseOutlined,
+  EditOutlined,
+  UserOutlined
 } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { db } from '@/store/database'
 import { maintenanceService } from '@/services/maintenanceService'
-import type { MaintenanceWorkOrder, Equipment, SparePart, EngineeringTeam, WorkOrderStatus } from '@/types'
+import { approvalService } from '@/services/approvalService'
+import type {
+  MaintenanceWorkOrder,
+  Equipment,
+  SparePart,
+  EngineeringTeam,
+  WorkOrderStatus,
+  PurchaseRequest,
+  Employee
+} from '@/types'
 
 const { Title, Text } = Typography
 const { Option } = Select
@@ -95,6 +111,20 @@ const equipmentStatusLabels: Record<Equipment['status'], string> = {
   broken: '故障'
 }
 
+const purchaseStatusColors: Record<PurchaseRequest['status'], string> = {
+  pending: 'orange',
+  approved: 'blue',
+  rejected: 'red',
+  completed: 'green'
+}
+
+const purchaseStatusLabels: Record<PurchaseRequest['status'], string> = {
+  pending: '待审批',
+  approved: '已批准',
+  rejected: '已拒绝',
+  completed: '已完成'
+}
+
 interface WorkOrderWithDetails extends MaintenanceWorkOrder {
   equipmentName: string
   teamName: string
@@ -113,9 +143,15 @@ function Maintenance() {
   const [spareParts, setSpareParts] = useState<SparePart[]>([])
   const [engineeringTeams, setEngineeringTeams] = useState<EngineeringTeam[]>([])
   const [reorderRecords, setReorderRecords] = useState<ReorderRecord[]>([])
+  const [purchaseRequests, setPurchaseRequests] = useState<PurchaseRequest[]>([])
+  const [currentEmployee, setCurrentEmployee] = useState<Employee | null>(null)
+  const [currentTeam, setCurrentTeam] = useState<EngineeringTeam | null>(null)
 
   const [statusFilter, setStatusFilter] = useState<string>()
   const [priorityFilter, setPriorityFilter] = useState<string>()
+  const [purchaseStatusFilter, setPurchaseStatusFilter] = useState<string>()
+  const [teamFilter, setTeamFilter] = useState<string>()
+  const [onlyMyTeam, setOnlyMyTeam] = useState(false)
 
   const [createOrderModalVisible, setCreateOrderModalVisible] = useState(false)
   const [detailModalVisible, setDetailModalVisible] = useState(false)
@@ -124,12 +160,19 @@ function Maintenance() {
   const [reorderModalVisible, setReorderModalVisible] = useState(false)
   const [reorderHistoryVisible, setReorderHistoryVisible] = useState(false)
   const [createCorrectiveModalVisible, setCreateCorrectiveModalVisible] = useState(false)
+  const [purchaseRequestModalVisible, setPurchaseRequestModalVisible] = useState(false)
+  const [purchaseDetailModalVisible, setPurchaseDetailModalVisible] = useState(false)
+  const [adjustmentModalVisible, setAdjustmentModalVisible] = useState(false)
+  const [approvalModalVisible, setApprovalModalVisible] = useState(false)
 
   const [selectedWorkOrder, setSelectedWorkOrder] = useState<WorkOrderWithDetails | null>(null)
   const [selectedEquipment, setSelectedEquipment] = useState<Equipment | null>(null)
   const [selectedPart, setSelectedPart] = useState<SparePart | null>(null)
   const [selectedPartForReorder, setSelectedPartForReorder] = useState<SparePart | null>(null)
   const [selectedEquipmentForOrder, setSelectedEquipmentForOrder] = useState<Equipment | null>(null)
+  const [selectedPurchaseRequest, setSelectedPurchaseRequest] = useState<PurchaseRequest | null>(null)
+  const [selectedPartForPurchase, setSelectedPartForPurchase] = useState<SparePart | null>(null)
+  const [approvalType, setApprovalType] = useState<'approve' | 'reject'>('approve')
 
   const [usedParts, setUsedParts] = useState<{ partId: string; quantity: number }[]>([])
 
@@ -137,6 +180,9 @@ function Maintenance() {
   const [completeForm] = Form.useForm()
   const [reorderForm] = Form.useForm()
   const [correctiveForm] = Form.useForm()
+  const [purchaseRequestForm] = Form.useForm()
+  const [adjustmentForm] = Form.useForm()
+  const [approvalForm] = Form.useForm()
 
   useEffect(() => {
     loadData()
@@ -147,14 +193,22 @@ function Maintenance() {
     const allEquipment = db.getAll('equipment')
     const allSpareParts = db.getAll('spareParts')
     const allTeams = db.getAll('engineeringTeams')
+    const allPurchaseRequests = db.getAll('purchaseRequests')
+    const employees = db.getAll('employees')
+    const currentEmp = employees[0] || null
+
+    let team: EngineeringTeam | null = null
+    if (currentEmp) {
+      team = allTeams.find(t => t.memberIds.includes(currentEmp.id)) || null
+    }
 
     const workOrdersWithDetails: WorkOrderWithDetails[] = allWorkOrders.map(order => {
       const equip = allEquipment.find(e => e.id === order.equipmentId)
-      const team = allTeams.find(t => t.id === order.assignedTeamId)
+      const t = allTeams.find(t => t.id === order.assignedTeamId)
       return {
         ...order,
         equipmentName: equip?.name || '未知设备',
-        teamName: team?.name || '未分配'
+        teamName: t?.name || '未分配'
       }
     })
 
@@ -162,6 +216,9 @@ function Maintenance() {
     setEquipment(allEquipment)
     setSpareParts(allSpareParts)
     setEngineeringTeams(allTeams)
+    setPurchaseRequests(allPurchaseRequests as PurchaseRequest[])
+    setCurrentEmployee(currentEmp as Employee | null)
+    setCurrentTeam(team)
   }
 
   const lowInventoryParts = useMemo(() => {
@@ -176,8 +233,26 @@ function Maintenance() {
     if (priorityFilter) {
       filtered = filtered.filter(o => o.priority === priorityFilter)
     }
+    if (teamFilter) {
+      filtered = filtered.filter(o => o.assignedTeamId === teamFilter)
+    }
+    if (onlyMyTeam && currentTeam) {
+      filtered = filtered.filter(o => o.assignedTeamId === currentTeam.id)
+    }
     return filtered.sort((a, b) => dayjs(b.createdAt).valueOf() - dayjs(a.createdAt).valueOf())
-  }, [workOrders, statusFilter, priorityFilter])
+  }, [workOrders, statusFilter, priorityFilter, teamFilter, onlyMyTeam, currentTeam])
+
+  const filteredPurchaseRequests = useMemo(() => {
+    let filtered = [...purchaseRequests]
+    if (purchaseStatusFilter) {
+      filtered = filtered.filter(r => r.status === purchaseStatusFilter)
+    }
+    return filtered.sort((a, b) => dayjs(b.createdAt).valueOf() - dayjs(a.createdAt).valueOf())
+  }, [purchaseRequests, purchaseStatusFilter])
+
+  const isSupervisor = useMemo(() => {
+    return currentEmployee?.role === 'manager'
+  }, [currentEmployee])
 
   const statistics = useMemo(() => {
     const counts: Record<WorkOrderStatus, number> = {
@@ -191,6 +266,19 @@ function Maintenance() {
     })
     return counts
   }, [workOrders])
+
+  const purchaseStatistics = useMemo(() => {
+    const counts: Record<PurchaseRequest['status'], number> = {
+      pending: 0,
+      approved: 0,
+      rejected: 0,
+      completed: 0
+    }
+    purchaseRequests.forEach(req => {
+      counts[req.status]++
+    })
+    return counts
+  }, [purchaseRequests])
 
   const getInventoryStatus = (part: SparePart) => {
     if (part.quantity === 0) return { label: '缺货', color: 'red' }
@@ -331,6 +419,146 @@ function Maintenance() {
     setReorderHistoryVisible(true)
   }
 
+  const handleOpenPurchaseRequestModal = (part: SparePart) => {
+    setSelectedPartForPurchase(part)
+    purchaseRequestForm.setFieldsValue({
+      quantity: part.reorderLevel * 2,
+      reason: ''
+    })
+    setPurchaseRequestModalVisible(true)
+  }
+
+  const handleCreatePurchaseRequest = async () => {
+    try {
+      const values = await purchaseRequestForm.validateFields()
+      if (!selectedPartForPurchase || !currentEmployee) return
+
+      const request = maintenanceService.createPurchaseRequest(
+        selectedPartForPurchase.id,
+        values.quantity,
+        values.reason,
+        currentEmployee.id
+      )
+
+      if (request) {
+        message.success('采购申请已提交')
+        setPurchaseRequestModalVisible(false)
+        purchaseRequestForm.resetFields()
+        setSelectedPartForPurchase(null)
+        loadData()
+      } else {
+        message.error('提交采购申请失败')
+      }
+    } catch (error) {
+      console.error(error)
+    }
+  }
+
+  const handleViewPurchaseDetail = (request: PurchaseRequest) => {
+    setSelectedPurchaseRequest(request)
+    setPurchaseDetailModalVisible(true)
+  }
+
+  const handleOpenApprovalModal = (request: PurchaseRequest, type: 'approve' | 'reject') => {
+    setSelectedPurchaseRequest(request)
+    setApprovalType(type)
+    approvalForm.resetFields()
+    setApprovalModalVisible(true)
+  }
+
+  const handleApprovePurchase = async () => {
+    try {
+      const values = await approvalForm.validateFields()
+      if (!selectedPurchaseRequest || !currentEmployee) return
+
+      const success = maintenanceService.approvePurchaseRequest(
+        selectedPurchaseRequest.id,
+        currentEmployee.id,
+        values.comments
+      )
+
+      if (success) {
+        message.success('采购申请已批准')
+        setApprovalModalVisible(false)
+        loadData()
+      } else {
+        message.error('批准失败')
+      }
+    } catch (error) {
+      console.error(error)
+    }
+  }
+
+  const handleRejectPurchase = async () => {
+    try {
+      const values = await approvalForm.validateFields()
+      if (!selectedPurchaseRequest || !currentEmployee) return
+
+      const success = maintenanceService.rejectPurchaseRequest(
+        selectedPurchaseRequest.id,
+        currentEmployee.id,
+        values.comments
+      )
+
+      if (success) {
+        message.success('采购申请已拒绝')
+        setApprovalModalVisible(false)
+        loadData()
+      } else {
+        message.error('拒绝失败')
+      }
+    } catch (error) {
+      console.error(error)
+    }
+  }
+
+  const handleCompletePurchase = (requestId: string) => {
+    const success = maintenanceService.completePurchaseRequest(requestId)
+    if (success) {
+      message.success('入库成功，库存已更新')
+      loadData()
+    } else {
+      message.error('入库失败')
+    }
+  }
+
+  const handleOpenAdjustmentModal = (order: WorkOrderWithDetails) => {
+    setSelectedWorkOrder(order)
+    adjustmentForm.resetFields()
+    setAdjustmentModalVisible(true)
+  }
+
+  const handleRequestAdjustment = async () => {
+    try {
+      const values = await adjustmentForm.validateFields()
+      if (!selectedWorkOrder || !currentEmployee) return
+
+      const requestedChanges: Record<string, any> = {}
+      if (values.description) {
+        requestedChanges.description = values.description
+      }
+      if (values.priority) {
+        requestedChanges.priority = values.priority
+      }
+
+      approvalService.requestAdjustment(
+        'maintenance',
+        selectedWorkOrder.id,
+        currentEmployee.id,
+        requestedChanges,
+        values.reason
+      )
+
+      message.success('调整申请已提交')
+      setAdjustmentModalVisible(false)
+      adjustmentForm.resetFields()
+    } catch (error) {
+      if (error instanceof Error) {
+        message.error(error.message)
+      }
+    }
+  }
+
   const addUsedPart = (partId: string, quantity: number) => {
     const existing = usedParts.find(p => p.partId === partId)
     if (existing) {
@@ -434,7 +662,7 @@ function Maintenance() {
     {
       title: '操作',
       key: 'actions',
-      width: 200,
+      width: 260,
       fixed: 'right',
       render: (_, record) => (
         <Space size="small">
@@ -461,8 +689,125 @@ function Maintenance() {
           <Button
             type="link"
             size="small"
+            icon={<EditOutlined />}
+            onClick={() => handleOpenAdjustmentModal(record)}
+          >
+            申请调整
+          </Button>
+          <Button
+            type="link"
+            size="small"
             icon={<EyeOutlined />}
             onClick={() => handleViewOrderDetail(record)}
+          >
+            详情
+          </Button>
+        </Space>
+      )
+    }
+  ]
+
+  const purchaseRequestColumns: ColumnsType<PurchaseRequest> = [
+    {
+      title: '备件名称',
+      dataIndex: 'partName',
+      key: 'partName',
+      width: 150,
+      fixed: 'left'
+    },
+    {
+      title: '数量',
+      dataIndex: 'quantity',
+      key: 'quantity',
+      width: 80
+    },
+    {
+      title: '单价',
+      dataIndex: 'unitPrice',
+      key: 'unitPrice',
+      width: 100,
+      render: (price: number) => `¥${price.toLocaleString()}`
+    },
+    {
+      title: '总费用',
+      dataIndex: 'totalCost',
+      key: 'totalCost',
+      width: 120,
+      render: (cost: number) => `¥${cost.toLocaleString()}`
+    },
+    {
+      title: '申请原因',
+      dataIndex: 'reason',
+      key: 'reason',
+      width: 200,
+      ellipsis: true
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      key: 'status',
+      width: 100,
+      render: (status: PurchaseRequest['status']) => (
+        <Tag color={purchaseStatusColors[status]}>{purchaseStatusLabels[status]}</Tag>
+      )
+    },
+    {
+      title: '申请时间',
+      dataIndex: 'createdAt',
+      key: 'createdAt',
+      width: 160,
+      render: (time: string) => dayjs(time).format('YYYY-MM-DD HH:mm')
+    },
+    {
+      title: '审批时间',
+      dataIndex: 'approvedAt',
+      key: 'approvedAt',
+      width: 160,
+      render: (time?: string) => time ? dayjs(time).format('YYYY-MM-DD HH:mm') : '-'
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 240,
+      fixed: 'right',
+      render: (_, record) => (
+        <Space size="small">
+          {record.status === 'pending' && isSupervisor && (
+            <>
+              <Button
+                type="link"
+                size="small"
+                icon={<CheckOutlined />}
+                onClick={() => handleOpenApprovalModal(record, 'approve')}
+              >
+                批准
+              </Button>
+              <Button
+                type="link"
+                size="small"
+                danger
+                icon={<CloseOutlined />}
+                onClick={() => handleOpenApprovalModal(record, 'reject')}
+              >
+                拒绝
+              </Button>
+            </>
+          )}
+          {record.status === 'approved' && (
+            <Button
+              type="link"
+              size="small"
+              icon={<InboxOutlined />}
+              onClick={() => handleCompletePurchase(record.id)}
+            >
+              入库
+            </Button>
+          )}
+          <Button
+            type="link"
+            size="small"
+            icon={<EyeOutlined />}
+            onClick={() => handleViewPurchaseDetail(record)}
           >
             详情
           </Button>
@@ -624,7 +969,7 @@ function Maintenance() {
     {
       title: '操作',
       key: 'actions',
-      width: 180,
+      width: 240,
       fixed: 'right',
       render: (_, record) => (
         <Space size="small">
@@ -632,9 +977,9 @@ function Maintenance() {
             type="link"
             size="small"
             icon={<ShoppingCartOutlined />}
-            onClick={() => handleOpenReorderModal(record)}
+            onClick={() => handleOpenPurchaseRequestModal(record)}
           >
-            补货
+            申请采购
           </Button>
           <Button
             type="link"
@@ -658,38 +1003,22 @@ function Maintenance() {
           <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
             <Col xs={12} sm={6}>
               <Card style={{ textAlign: 'center', borderLeft: '4px solid #1890ff' }}>
-                <div style={{ fontSize: 28, fontWeight: 'bold', color: '#1890ff' }}>
-                  {statistics.open}
-                </div>
-                <div style={{ color: '#666' }}>待处理
-                </div>
+                <Statistic title="待处理" value={statistics.open} valueStyle={{ color: '#1890ff', fontSize: 28, fontWeight: 'bold' }} />
               </Card>
             </Col>
             <Col xs={12} sm={6}>
               <Card style={{ textAlign: 'center', borderLeft: '4px solid #faad14' }}>
-                <div style={{ fontSize: 28, fontWeight: 'bold', color: '#faad14' }}>
-                  {statistics.in_progress}
-                </div>
-                <div style={{ color: '#666' }}>进行中
-                </div>
+                <Statistic title="进行中" value={statistics.in_progress} valueStyle={{ color: '#faad14', fontSize: 28, fontWeight: 'bold' }} />
               </Card>
             </Col>
             <Col xs={12} sm={6}>
               <Card style={{ textAlign: 'center', borderLeft: '4px solid #52c41a' }}>
-                <div style={{ fontSize: 28, fontWeight: 'bold', color: '#52c41a' }}>
-                  {statistics.completed}
-                </div>
-                <div style={{ color: '#666' }}>已完成
-                </div>
+                <Statistic title="已完成" value={statistics.completed} valueStyle={{ color: '#52c41a', fontSize: 28, fontWeight: 'bold' }} />
               </Card>
             </Col>
             <Col xs={12} sm={6}>
               <Card style={{ textAlign: 'center', borderLeft: '4px solid #8c8c8c' }}>
-                <div style={{ fontSize: 28, fontWeight: 'bold', color: '#8c8c8c' }}>
-                  {statistics.cancelled}
-                </div>
-                <div style={{ color: '#666' }}>已取消
-                </div>
+                <Statistic title="已取消" value={statistics.cancelled} valueStyle={{ color: '#8c8c8c', fontSize: 28, fontWeight: 'bold' }} />
               </Card>
             </Col>
           </Row>
@@ -697,7 +1026,7 @@ function Maintenance() {
           <Card
             title="工单列表"
             extra={
-              <Space>
+              <Space wrap>
                 <Select
                   placeholder="按状态筛选"
                   style={{ width: 150 }}
@@ -722,6 +1051,26 @@ function Maintenance() {
                   <Option value="high">高</Option>
                   <Option value="critical">紧急</Option>
                 </Select>
+                <Select
+                  placeholder="按班组筛选"
+                  style={{ width: 160 }}
+                  allowClear
+                  value={teamFilter}
+                  onChange={setTeamFilter}
+                >
+                  {engineeringTeams.map(team => (
+                    <Option key={team.id} value={team.id}>{team.name}</Option>
+                  ))}
+                </Select>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <UserOutlined />
+                  <span style={{ fontSize: 13 }}>只看我的</span>
+                  <Switch
+                    checked={onlyMyTeam}
+                    onChange={setOnlyMyTeam}
+                    size="small"
+                  />
+                </div>
                 <Button
                   icon={<ReloadOutlined />}
                   onClick={handleGenerateWorkOrders}
@@ -796,6 +1145,64 @@ function Maintenance() {
               dataSource={spareParts}
               rowKey="id"
               scroll={{ x: 1000 }}
+              pagination={{
+                pageSize: 10,
+                showSizeChanger: true,
+                showQuickJumper: true,
+                showTotal: (total) => `共 ${total} 条记录`
+              }}
+            />
+          </Card>
+        </TabPane>
+
+        <TabPane tab="采购申请" key="4">
+          <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+            <Col xs={12} sm={6}>
+              <Card style={{ textAlign: 'center', borderLeft: '4px solid #faad14' }}>
+                <Statistic title="待审批" value={purchaseStatistics.pending} valueStyle={{ color: '#faad14', fontSize: 28, fontWeight: 'bold' }} />
+              </Card>
+            </Col>
+            <Col xs={12} sm={6}>
+              <Card style={{ textAlign: 'center', borderLeft: '4px solid #1890ff' }}>
+                <Statistic title="已批准" value={purchaseStatistics.approved} valueStyle={{ color: '#1890ff', fontSize: 28, fontWeight: 'bold' }} />
+              </Card>
+            </Col>
+            <Col xs={12} sm={6}>
+              <Card style={{ textAlign: 'center', borderLeft: '4px solid #ff4d4f' }}>
+                <Statistic title="已拒绝" value={purchaseStatistics.rejected} valueStyle={{ color: '#ff4d4f', fontSize: 28, fontWeight: 'bold' }} />
+              </Card>
+            </Col>
+            <Col xs={12} sm={6}>
+              <Card style={{ textAlign: 'center', borderLeft: '4px solid #52c41a' }}>
+                <Statistic title="已完成" value={purchaseStatistics.completed} valueStyle={{ color: '#52c41a', fontSize: 28, fontWeight: 'bold' }} />
+              </Card>
+            </Col>
+          </Row>
+
+          <Card
+            title="采购申请列表"
+            extra={
+              <Space>
+                <Select
+                  placeholder="按状态筛选"
+                  style={{ width: 150 }}
+                  allowClear
+                  value={purchaseStatusFilter}
+                  onChange={setPurchaseStatusFilter}
+                >
+                  <Option value="pending">待审批</Option>
+                  <Option value="approved">已批准</Option>
+                  <Option value="rejected">已拒绝</Option>
+                  <Option value="completed">已完成</Option>
+                </Select>
+              </Space>
+            }
+          >
+            <Table
+              columns={purchaseRequestColumns}
+              dataSource={filteredPurchaseRequests}
+              rowKey="id"
+              scroll={{ x: 1400 }}
               pagination={{
                 pageSize: 10,
                 showSizeChanger: true,
@@ -1133,6 +1540,182 @@ function Maintenance() {
             </div>
             )}
           </div>
+        )}
+      </Modal>
+
+      <Modal
+        title="新建采购申请"
+        open={purchaseRequestModalVisible}
+        onOk={handleCreatePurchaseRequest}
+        onCancel={() => {
+          setPurchaseRequestModalVisible(false)
+          purchaseRequestForm.resetFields()
+          setSelectedPartForPurchase(null)
+        }}
+        width={500}
+        okText="提交申请"
+        cancelText="取消"
+      >
+        {selectedPartForPurchase && (
+          <Form form={purchaseRequestForm} layout="vertical">
+            <div style={{ marginBottom: 16, padding: 16, backgroundColor: '#f5f5f5', borderRadius: 4 }}>
+              <div style={{ fontWeight: 'bold', marginBottom: 8 }}>{selectedPartForPurchase.name}</div>
+              <div style={{ color: '#666', fontSize: 13 }}>
+                当前库存：{selectedPartForPurchase.quantity} / 警戒线：{selectedPartForPurchase.reorderLevel}
+              </div>
+              <div style={{ color: '#666', fontSize: 13 }}>
+                单价：¥{selectedPartForPurchase.unitPrice.toLocaleString()}
+              </div>
+            </div>
+            <Form.Item
+              name="quantity"
+              label="采购数量"
+              rules={[{ required: true, message: '请输入采购数量' }]}
+            >
+              <InputNumber
+                min={1}
+                style={{ width: '100%' }}
+                placeholder="请输入采购数量"
+              />
+            </Form.Item>
+            <Form.Item
+              name="reason"
+              label="申请原因"
+              rules={[{ required: true, message: '请输入申请原因' }]}
+            >
+              <Input.TextArea rows={3} placeholder="请输入申请原因" />
+            </Form.Item>
+          </Form>
+        )}
+      </Modal>
+
+      <Modal
+        title="采购申请详情"
+        open={purchaseDetailModalVisible}
+        onCancel={() => setPurchaseDetailModalVisible(false)}
+        footer={[
+          <Button key="close" onClick={() => setPurchaseDetailModalVisible(false)}>
+            关闭
+          </Button>
+        ]}
+        width={600}
+      >
+        {selectedPurchaseRequest && (
+          <Descriptions column={2} bordered size="small">
+            <Descriptions.Item label="备件名称" span={2}>
+              {selectedPurchaseRequest.partName}
+            </Descriptions.Item>
+            <Descriptions.Item label="采购数量">
+              {selectedPurchaseRequest.quantity}
+            </Descriptions.Item>
+            <Descriptions.Item label="单价">
+              ¥{selectedPurchaseRequest.unitPrice.toLocaleString()}
+            </Descriptions.Item>
+            <Descriptions.Item label="总费用" span={2}>
+              ¥{selectedPurchaseRequest.totalCost.toLocaleString()}
+            </Descriptions.Item>
+            <Descriptions.Item label="申请原因" span={2}>
+              {selectedPurchaseRequest.reason}
+            </Descriptions.Item>
+            <Descriptions.Item label="状态" span={2}>
+              <Tag color={purchaseStatusColors[selectedPurchaseRequest.status]}>
+                {purchaseStatusLabels[selectedPurchaseRequest.status]}
+              </Tag>
+            </Descriptions.Item>
+            <Descriptions.Item label="申请时间">
+              {dayjs(selectedPurchaseRequest.createdAt).format('YYYY-MM-DD HH:mm:ss')}
+            </Descriptions.Item>
+            <Descriptions.Item label="审批时间">
+              {selectedPurchaseRequest.approvedAt
+                ? dayjs(selectedPurchaseRequest.approvedAt).format('YYYY-MM-DD HH:mm:ss')
+                : '-'}
+            </Descriptions.Item>
+            {selectedPurchaseRequest.comments && (
+              <Descriptions.Item label="审批意见" span={2}>
+                {selectedPurchaseRequest.comments}
+              </Descriptions.Item>
+            )}
+          </Descriptions>
+        )}
+      </Modal>
+
+      <Modal
+        title={approvalType === 'approve' ? '批准采购申请' : '拒绝采购申请'}
+        open={approvalModalVisible}
+        onOk={approvalType === 'approve' ? handleApprovePurchase : handleRejectPurchase}
+        onCancel={() => {
+          setApprovalModalVisible(false)
+          approvalForm.resetFields()
+        }}
+        width={500}
+        okText={approvalType === 'approve' ? '确认批准' : '确认拒绝'}
+        cancelText="取消"
+        okButtonProps={{ danger: approvalType === 'reject' }}
+      >
+        {selectedPurchaseRequest && (
+          <Form form={approvalForm} layout="vertical">
+            <Alert
+              message={`${approvalType === 'approve' ? '批准' : '拒绝'}采购申请：${selectedPurchaseRequest.partName}`}
+              description={`数量：${selectedPurchaseRequest.quantity}，总费用：¥${selectedPurchaseRequest.totalCost.toLocaleString()}`}
+              type={approvalType === 'approve' ? 'info' : 'warning'}
+              showIcon
+              style={{ marginBottom: 16 }}
+            />
+            <Form.Item
+              name="comments"
+              label="审批意见"
+            >
+              <Input.TextArea rows={3} placeholder="请输入审批意见（可选）" />
+            </Form.Item>
+          </Form>
+        )}
+      </Modal>
+
+      <Modal
+        title="申请工单调整"
+        open={adjustmentModalVisible}
+        onOk={handleRequestAdjustment}
+        onCancel={() => {
+          setAdjustmentModalVisible(false)
+          adjustmentForm.resetFields()
+        }}
+        width={600}
+        okText="提交申请"
+        cancelText="取消"
+      >
+        {selectedWorkOrder && (
+          <Form form={adjustmentForm} layout="vertical">
+            <Alert
+              message={`调整工单：${selectedWorkOrder.equipmentName}`}
+              type="info"
+              showIcon
+              style={{ marginBottom: 16 }}
+            />
+            <Form.Item
+              name="description"
+              label="调整描述"
+            >
+              <Input.TextArea rows={3} placeholder="请输入调整后的描述（不修改请留空）" />
+            </Form.Item>
+            <Form.Item
+              name="priority"
+              label="调整优先级"
+            >
+              <Select placeholder="请选择调整后的优先级（不修改请留空）" allowClear>
+                <Option value="low">低</Option>
+                <Option value="medium">中</Option>
+                <Option value="high">高</Option>
+                <Option value="critical">紧急</Option>
+              </Select>
+            </Form.Item>
+            <Form.Item
+              name="reason"
+              label="调整原因"
+              rules={[{ required: true, message: '请输入调整原因' }]}
+            >
+              <Input.TextArea rows={3} placeholder="请详细说明调整原因" />
+            </Form.Item>
+          </Form>
         )}
       </Modal>
     </div>

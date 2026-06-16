@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import {
   Tabs,
   Table,
@@ -15,7 +15,13 @@ import {
   Col,
   Statistic,
   message,
-  Typography
+  Typography,
+  Switch,
+  Descriptions,
+  Divider,
+  List,
+  Avatar,
+  Tooltip
 } from 'antd'
 import {
   CalendarOutlined,
@@ -27,7 +33,11 @@ import {
   EditOutlined,
   AppstoreAddOutlined,
   CheckSquareOutlined,
-  InfoCircleOutlined
+  InfoCircleOutlined,
+  HistoryOutlined,
+  EyeOutlined,
+  ApartmentOutlined,
+  UserSwitchOutlined
 } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import type { Dayjs } from 'dayjs'
@@ -44,7 +54,8 @@ import type {
   BanquetBooking,
   ScheduleStatus,
   ApprovalStatus,
-  BanquetStatus
+  BanquetStatus,
+  AdjustmentRequest
 } from '@/types'
 import { useSelector, useDispatch } from 'react-redux'
 import type { RootState } from '@/store'
@@ -54,19 +65,24 @@ const { Title, Text } = Typography
 const { Option } = Select
 const { TextArea } = Input
 
+type DepartmentFilter = 'all' | 'housekeeping' | 'food_beverage' | 'engineering'
+
 interface CleaningScheduleWithDetails extends CleaningSchedule {
   roomNumber: string
   employeeName: string
+  adjustments: AdjustmentRequest[]
 }
 
 interface BanquetAssignmentWithDetails extends BanquetServiceAssignment {
   banquetName: string
   employeeNames: string[]
+  adjustments: AdjustmentRequest[]
 }
 
 interface ChefScheduleWithDetails extends ChefSchedule {
   employeeName: string
   banquetName?: string
+  adjustments: AdjustmentRequest[]
 }
 
 const scheduleStatusMap: Record<ScheduleStatus | 'adjusting', { text: string; color: string }> = {
@@ -99,15 +115,26 @@ const banquetStatusMap: Record<BanquetStatus, { text: string; color: string }> =
   cancelled: { text: '已取消', color: 'red' }
 }
 
+const adjustmentStatusMap: Record<string, { text: string; color: string }> = {
+  pending: { text: '待审批', color: 'orange' },
+  approved: { text: '已批准', color: 'green' },
+  rejected: { text: '已拒绝', color: 'red' }
+}
+
 function Scheduling() {
   const { refreshTrigger } = useSelector((state: RootState) => state.app)
   const dispatch = useDispatch()
+
+  const currentUser = useMemo(() => db.getAll('employees')[0], [refreshTrigger])
 
   const [activeTab, setActiveTab] = useState('cleaning')
   const [loading, setLoading] = useState(false)
 
   const [cleaningDate, setCleaningDate] = useState<Dayjs>(dayjs())
   const [chefDate, setChefDate] = useState<Dayjs>(dayjs())
+
+  const [departmentFilter, setDepartmentFilter] = useState<DepartmentFilter>('all')
+  const [onlyMine, setOnlyMine] = useState(false)
 
   const [cleaningSchedules, setCleaningSchedules] = useState<CleaningScheduleWithDetails[]>([])
   const [filteredCleaningSchedules, setFilteredCleaningSchedules] = useState<CleaningScheduleWithDetails[]>([])
@@ -119,6 +146,7 @@ function Scheduling() {
   const [rooms, setRooms] = useState<Room[]>([])
   const [employees, setEmployees] = useState<Employee[]>([])
   const [banquets, setBanquets] = useState<BanquetBooking[]>([])
+  const [adjustmentRequests, setAdjustmentRequests] = useState<AdjustmentRequest[]>([])
 
   const [cleaningStatusFilter, setCleaningStatusFilter] = useState<string>('all')
   const [banquetStatusFilter, setBanquetStatusFilter] = useState<string>('all')
@@ -126,7 +154,9 @@ function Scheduling() {
 
   const [approvalModalVisible, setApprovalModalVisible] = useState(false)
   const [adjustmentModalVisible, setAdjustmentModalVisible] = useState(false)
+  const [historyModalVisible, setHistoryModalVisible] = useState(false)
   const [selectedSchedule, setSelectedSchedule] = useState<any>(null)
+  const [selectedHistorySchedule, setSelectedHistorySchedule] = useState<any>(null)
   const [scheduleType, setScheduleType] = useState<'cleaning' | 'banquet' | 'chef'>('cleaning')
   const [adjustmentForm] = Form.useForm()
 
@@ -146,10 +176,15 @@ function Scheduling() {
       const allCleaningSchedules = db.getAll('cleaningSchedules')
       const allBanquetAssignments = db.getAll('banquetServiceAssignments')
       const allChefSchedules = db.getAll('chefSchedules')
+      const allAdjustmentRequests = db.getAll('adjustmentRequests')
 
       setRooms(allRooms)
       setEmployees(allEmployees)
       setBanquets(allBanquets)
+      setAdjustmentRequests(allAdjustmentRequests)
+
+      const getAdjustments = (scheduleId: string, type: string) => 
+        allAdjustmentRequests.filter(a => a.scheduleId === scheduleId && a.scheduleType === type)
 
       const cleaningWithDetails: CleaningScheduleWithDetails[] = allCleaningSchedules.map(schedule => {
         const room = allRooms.find(r => r.id === schedule.roomId)
@@ -157,7 +192,8 @@ function Scheduling() {
         return {
           ...schedule,
           roomNumber: room?.roomNumber || '未知',
-          employeeName: employee?.name || '未分配'
+          employeeName: employee?.name || '未分配',
+          adjustments: getAdjustments(schedule.id, 'cleaning')
         }
       })
       setCleaningSchedules(cleaningWithDetails)
@@ -172,7 +208,8 @@ function Scheduling() {
         return {
           ...assignment,
           banquetName: banquet?.customerName || '未知宴会',
-          employeeNames: names
+          employeeNames: names,
+          adjustments: getAdjustments(assignment.id, 'banquet')
         }
       })
       setBanquetAssignments(banquetWithDetails)
@@ -184,7 +221,8 @@ function Scheduling() {
         return {
           ...schedule,
           employeeName: chef?.name || '未知',
-          banquetName: banquet?.customerName
+          banquetName: banquet?.customerName,
+          adjustments: getAdjustments(schedule.id, 'chef')
         }
       })
       setChefSchedules(chefWithDetails)
@@ -217,27 +255,86 @@ function Scheduling() {
 
   useEffect(() => {
     let result = [...cleaningSchedules]
+    
     if (cleaningStatusFilter !== 'all') {
       result = result.filter(s => s.status === cleaningStatusFilter)
     }
+    
+    if (onlyMine && currentUser) {
+      result = result.filter(s => s.employeeId === currentUser.id)
+    }
+    
     setFilteredCleaningSchedules(result)
-  }, [cleaningStatusFilter, cleaningSchedules])
+  }, [cleaningStatusFilter, cleaningSchedules, onlyMine, currentUser])
 
   useEffect(() => {
     let result = [...banquetAssignments]
+    
     if (banquetStatusFilter !== 'all') {
       result = result.filter(s => s.status === banquetStatusFilter)
     }
+    
+    if (onlyMine && currentUser) {
+      result = result.filter(s => s.employeeIds.includes(currentUser.id))
+    }
+    
     setFilteredBanquetAssignments(result)
-  }, [banquetStatusFilter, banquetAssignments])
+  }, [banquetStatusFilter, banquetAssignments, onlyMine, currentUser])
 
   useEffect(() => {
     let result = [...chefSchedules]
+    
     if (chefStatusFilter !== 'all') {
       result = result.filter(s => s.status === chefStatusFilter)
     }
+    
+    if (onlyMine && currentUser) {
+      result = result.filter(s => s.employeeId === currentUser.id)
+    }
+    
     setFilteredChefSchedules(result)
-  }, [chefStatusFilter, chefSchedules])
+  }, [chefStatusFilter, chefSchedules, onlyMine, currentUser])
+
+  const visibleTabs = useMemo(() => {
+    const tabs = []
+    if (departmentFilter === 'all' || departmentFilter === 'housekeeping') {
+      tabs.push({
+        key: 'cleaning',
+        label: (
+          <span>
+            <CalendarOutlined />
+            客房清洁排程
+          </span>
+        )
+      })
+    }
+    if (departmentFilter === 'all' || departmentFilter === 'food_beverage') {
+      tabs.push({
+        key: 'banquet',
+        label: (
+          <span>
+            <TeamOutlined />
+            宴会服务排程
+          </span>
+        )
+      }, {
+        key: 'chef',
+        label: (
+          <span>
+            <UserOutlined />
+            厨师排班
+          </span>
+        )
+      })
+    }
+    return tabs
+  }, [departmentFilter])
+
+  useEffect(() => {
+    if (visibleTabs.length > 0 && !visibleTabs.find(t => t.key === activeTab)) {
+      setActiveTab(visibleTabs[0].key)
+    }
+  }, [departmentFilter, visibleTabs, activeTab])
 
   const handleGenerateCleaningSchedule = () => {
     setLoading(true)
@@ -299,7 +396,6 @@ function Scheduling() {
   const confirmSubmitForApproval = () => {
     if (!selectedSchedule) return
     try {
-      const currentUser = db.getAll('employees')[0]
       const department = scheduleType === 'cleaning' ? 'front_office' : 'food_beverage'
       const approvalType = scheduleType === 'cleaning' ? 'cleaning' : scheduleType === 'banquet' ? 'banquet_service' : 'chef'
 
@@ -325,6 +421,31 @@ function Scheduling() {
     setSelectedSchedule(schedule)
     setScheduleType(type)
     adjustmentForm.resetFields()
+    
+    if (type === 'cleaning') {
+      adjustmentForm.setFieldsValue({
+        startTime: dayjs(schedule.startTime),
+        employeeId: schedule.employeeId,
+        notes: schedule.notes || '',
+        reason: ''
+      })
+    } else if (type === 'banquet') {
+      adjustmentForm.setFieldsValue({
+        startTime: dayjs(schedule.startTime),
+        endTime: dayjs(schedule.endTime),
+        employeeIds: schedule.employeeIds,
+        reason: ''
+      })
+    } else if (type === 'chef') {
+      adjustmentForm.setFieldsValue({
+        startTime: schedule.startTime,
+        endTime: schedule.endTime,
+        employeeId: schedule.employeeId,
+        station: schedule.station,
+        reason: ''
+      })
+    }
+    
     setAdjustmentModalVisible(true)
   }
 
@@ -333,13 +454,53 @@ function Scheduling() {
       const values = await adjustmentForm.validateFields()
       if (!selectedSchedule) return
 
-      const currentUser = db.getAll('employees')[0]
+      const requestedChanges: Record<string, any> = {}
+      
+      if (scheduleType === 'cleaning') {
+        if (values.startTime && !dayjs(selectedSchedule.startTime).isSame(dayjs(values.startTime))) {
+          requestedChanges.startTime = dayjs(values.startTime).toISOString()
+        }
+        if (values.employeeId && values.employeeId !== selectedSchedule.employeeId) {
+          requestedChanges.employeeId = values.employeeId
+        }
+        if (values.notes !== (selectedSchedule.notes || '')) {
+          requestedChanges.notes = values.notes
+        }
+      } else if (scheduleType === 'banquet') {
+        if (values.startTime && !dayjs(selectedSchedule.startTime).isSame(dayjs(values.startTime))) {
+          requestedChanges.startTime = dayjs(values.startTime).toISOString()
+        }
+        if (values.endTime && !dayjs(selectedSchedule.endTime).isSame(dayjs(values.endTime))) {
+          requestedChanges.endTime = dayjs(values.endTime).toISOString()
+        }
+        if (values.employeeIds && JSON.stringify(values.employeeIds.sort()) !== JSON.stringify(selectedSchedule.employeeIds.sort())) {
+          requestedChanges.employeeIds = values.employeeIds
+        }
+      } else if (scheduleType === 'chef') {
+        if (values.startTime && values.startTime !== selectedSchedule.startTime) {
+          requestedChanges.startTime = values.startTime
+        }
+        if (values.endTime && values.endTime !== selectedSchedule.endTime) {
+          requestedChanges.endTime = values.endTime
+        }
+        if (values.employeeId && values.employeeId !== selectedSchedule.employeeId) {
+          requestedChanges.employeeId = values.employeeId
+        }
+        if (values.station && values.station !== selectedSchedule.station) {
+          requestedChanges.station = values.station
+        }
+      }
+
+      if (Object.keys(requestedChanges).length === 0) {
+        message.warning('请至少修改一项内容')
+        return
+      }
 
       approvalService.requestAdjustment(
         scheduleType,
         selectedSchedule.id,
         currentUser?.id || 'system',
-        values.requestedChanges || {},
+        requestedChanges,
         values.reason
       )
 
@@ -352,6 +513,28 @@ function Scheduling() {
     } catch (error) {
       console.error('Failed to request adjustment:', error)
     }
+  }
+
+  const handleConfirmReceive = (schedule: any, type: 'cleaning' | 'banquet' | 'chef') => {
+    try {
+      const success = approvalService.confirmSchedule(type, schedule.id, currentUser?.id || '')
+      if (success) {
+        dispatch(triggerRefresh())
+        message.success('已确认接收任务')
+        loadData()
+      } else {
+        message.error('确认接收失败')
+      }
+    } catch (error) {
+      console.error('Failed to confirm schedule:', error)
+      message.error('操作失败')
+    }
+  }
+
+  const handleViewHistory = (schedule: any, type: 'cleaning' | 'banquet' | 'chef') => {
+    setSelectedHistorySchedule(schedule)
+    setScheduleType(type)
+    setHistoryModalVisible(true)
   }
 
   const handleStartSchedule = (schedule: CleaningSchedule) => {
@@ -388,6 +571,11 @@ function Scheduling() {
     if (completedAt) return 'completed'
     if (startedAt) return 'adjusted'
     return status
+  }
+
+  const getEmployeeName = (employeeId: string) => {
+    const emp = employees.find(e => e.id === employeeId)
+    return emp?.name || '未知'
   }
 
   const cleaningColumns: ColumnsType<CleaningScheduleWithDetails> = [
@@ -438,14 +626,32 @@ function Scheduling() {
       }
     },
     {
+      title: '调整记录',
+      key: 'adjustments',
+      width: 100,
+      render: (_, record) => (
+        <Tooltip title="查看调整历史">
+          <Button
+            type="link"
+            size="small"
+            icon={<HistoryOutlined />}
+            onClick={() => handleViewHistory(record, 'cleaning')}
+          >
+            {record.adjustments.length} 条
+          </Button>
+        </Tooltip>
+      )
+    },
+    {
       title: '操作',
       key: 'actions',
-      width: 280,
+      width: 320,
       fixed: 'right',
       render: (_, record) => {
         const displayStatus = getDisplayStatus(record.status, record.startedAt, record.completedAt)
+        const isMine = currentUser && record.employeeId === currentUser.id
         return (
-          <Space size="small">
+          <Space size="small" wrap>
             {displayStatus === 'pending' && (
               <Button
                 type="link"
@@ -464,6 +670,16 @@ function Scheduling() {
                 onClick={() => handleRequestAdjustment(record, 'cleaning')}
               >
                 申请调整
+              </Button>
+            )}
+            {displayStatus === 'approved' && isMine && !record.startedAt && (
+              <Button
+                type="link"
+                size="small"
+                icon={<UserSwitchOutlined />}
+                onClick={() => handleConfirmReceive(record, 'cleaning')}
+              >
+                确认接收
               </Button>
             )}
             {displayStatus === 'approved' && !record.startedAt && (
@@ -545,32 +761,62 @@ function Scheduling() {
       }
     },
     {
-      title: '操作',
-      key: 'actions',
-      width: 200,
-      fixed: 'right',
+      title: '调整记录',
+      key: 'adjustments',
+      width: 100,
       render: (_, record) => (
-        <Space size="small">
-          {record.status === 'pending' && record.approvalStatus === 'pending' && (
-            <Button
-              type="link"
-              size="small"
-              icon={<CheckSquareOutlined />}
-              onClick={() => handleSubmitForApproval(record, 'banquet')}
-            >
-              提交审批
-            </Button>
-          )}
+        <Tooltip title="查看调整历史">
           <Button
             type="link"
             size="small"
-            icon={<EditOutlined />}
-            onClick={() => handleRequestAdjustment(record, 'banquet')}
+            icon={<HistoryOutlined />}
+            onClick={() => handleViewHistory(record, 'banquet')}
           >
-            申请调整
+            {record.adjustments.length} 条
           </Button>
-        </Space>
+        </Tooltip>
       )
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 240,
+      fixed: 'right',
+      render: (_, record) => {
+        const isMine = currentUser && record.employeeIds.includes(currentUser.id)
+        return (
+          <Space size="small" wrap>
+            {record.status === 'pending' && record.approvalStatus === 'pending' && (
+              <Button
+                type="link"
+                size="small"
+                icon={<CheckSquareOutlined />}
+                onClick={() => handleSubmitForApproval(record, 'banquet')}
+              >
+                提交审批
+              </Button>
+            )}
+            <Button
+              type="link"
+              size="small"
+              icon={<EditOutlined />}
+              onClick={() => handleRequestAdjustment(record, 'banquet')}
+            >
+              申请调整
+            </Button>
+            {record.status === 'approved' && record.approvalStatus === 'approved' && isMine && (
+              <Button
+                type="link"
+                size="small"
+                icon={<UserSwitchOutlined />}
+                onClick={() => handleConfirmReceive(record, 'banquet')}
+              >
+                确认接收
+              </Button>
+            )}
+          </Space>
+        )
+      }
     }
   ]
 
@@ -621,34 +867,223 @@ function Scheduling() {
       }
     },
     {
-      title: '操作',
-      key: 'actions',
-      width: 200,
-      fixed: 'right',
+      title: '调整记录',
+      key: 'adjustments',
+      width: 100,
       render: (_, record) => (
-        <Space size="small">
-          {record.status === 'pending' && record.approvalStatus === 'pending' && (
-            <Button
-              type="link"
-              size="small"
-              icon={<CheckSquareOutlined />}
-              onClick={() => handleSubmitForApproval(record, 'chef')}
-            >
-              提交审批
-            </Button>
-          )}
+        <Tooltip title="查看调整历史">
           <Button
             type="link"
             size="small"
-            icon={<EditOutlined />}
-            onClick={() => handleRequestAdjustment(record, 'chef')}
+            icon={<HistoryOutlined />}
+            onClick={() => handleViewHistory(record, 'chef')}
           >
-            申请调整
+            {record.adjustments.length} 条
           </Button>
-        </Space>
+        </Tooltip>
       )
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 240,
+      fixed: 'right',
+      render: (_, record) => {
+        const isMine = currentUser && record.employeeId === currentUser.id
+        return (
+          <Space size="small" wrap>
+            {record.status === 'pending' && record.approvalStatus === 'pending' && (
+              <Button
+                type="link"
+                size="small"
+                icon={<CheckSquareOutlined />}
+                onClick={() => handleSubmitForApproval(record, 'chef')}
+              >
+                提交审批
+              </Button>
+            )}
+            <Button
+              type="link"
+              size="small"
+              icon={<EditOutlined />}
+              onClick={() => handleRequestAdjustment(record, 'chef')}
+            >
+              申请调整
+            </Button>
+            {record.status === 'approved' && record.approvalStatus === 'approved' && isMine && (
+              <Button
+                type="link"
+                size="small"
+                icon={<UserSwitchOutlined />}
+                onClick={() => handleConfirmReceive(record, 'chef')}
+              >
+                确认接收
+              </Button>
+            )}
+          </Space>
+        )
+      }
     }
   ]
+
+  const renderAdjustmentFields = () => {
+    if (!selectedSchedule) return null
+
+    if (scheduleType === 'cleaning') {
+      const housekeepers = employees.filter(e => e.role === 'housekeeper' || e.department === '客房部')
+      return (
+        <>
+          <Form.Item
+            name="startTime"
+            label="开始时间"
+          >
+            <DatePicker
+              showTime
+              style={{ width: '100%' }}
+              format="YYYY-MM-DD HH:mm"
+            />
+          </Form.Item>
+          <Form.Item
+            name="employeeId"
+            label="保洁人员"
+          >
+            <Select placeholder="选择保洁人员">
+              {housekeepers.map(emp => (
+                <Option key={emp.id} value={emp.id}>{emp.name}</Option>
+              ))}
+            </Select>
+          </Form.Item>
+          <Form.Item
+            name="notes"
+            label="备注"
+          >
+            <TextArea rows={2} placeholder="备注信息" />
+          </Form.Item>
+        </>
+      )
+    }
+
+    if (scheduleType === 'banquet') {
+      const waiters = employees.filter(e => e.role === 'waiter' || e.department === '餐饮部')
+      return (
+        <>
+          <Form.Item
+            name="startTime"
+            label="开始时间"
+          >
+            <DatePicker
+              showTime
+              style={{ width: '100%' }}
+              format="YYYY-MM-DD HH:mm"
+            />
+          </Form.Item>
+          <Form.Item
+            name="endTime"
+            label="结束时间"
+          >
+            <DatePicker
+              showTime
+              style={{ width: '100%' }}
+              format="YYYY-MM-DD HH:mm"
+            />
+          </Form.Item>
+          <Form.Item
+            name="employeeIds"
+            label="服务人员"
+          >
+            <Select
+              mode="multiple"
+              placeholder="选择服务人员"
+              style={{ width: '100%' }}
+            >
+              {waiters.map(emp => (
+                <Option key={emp.id} value={emp.id}>{emp.name}</Option>
+              ))}
+            </Select>
+          </Form.Item>
+        </>
+      )
+    }
+
+    if (scheduleType === 'chef') {
+      const chefs = employees.filter(e => e.role === 'chef' || e.department === '餐饮部')
+      return (
+        <>
+          <Form.Item
+            name="startTime"
+            label="开始时间"
+          >
+            <Input placeholder="如：08:00" />
+          </Form.Item>
+          <Form.Item
+            name="endTime"
+            label="结束时间"
+          >
+            <Input placeholder="如：17:00" />
+          </Form.Item>
+          <Form.Item
+            name="employeeId"
+            label="厨师"
+          >
+            <Select placeholder="选择厨师">
+              {chefs.map(emp => (
+                <Option key={emp.id} value={emp.id}>{emp.name}</Option>
+              ))}
+            </Select>
+          </Form.Item>
+          <Form.Item
+            name="station"
+            label="岗位"
+          >
+            <Input placeholder="岗位名称" />
+          </Form.Item>
+        </>
+      )
+    }
+
+    return null
+  }
+
+  const renderOriginalData = () => {
+    if (!selectedSchedule) return null
+
+    if (scheduleType === 'cleaning') {
+      return (
+        <Descriptions size="small" column={1}>
+          <Descriptions.Item label="房间号">{selectedSchedule.roomNumber}</Descriptions.Item>
+          <Descriptions.Item label="保洁员">{selectedSchedule.employeeName}</Descriptions.Item>
+          <Descriptions.Item label="开始时间">{dayjs(selectedSchedule.startTime).format('YYYY-MM-DD HH:mm')}</Descriptions.Item>
+          <Descriptions.Item label="预计时长">{selectedSchedule.estimatedDuration} 分钟</Descriptions.Item>
+          <Descriptions.Item label="备注">{selectedSchedule.notes || '无'}</Descriptions.Item>
+        </Descriptions>
+      )
+    }
+
+    if (scheduleType === 'banquet') {
+      return (
+        <Descriptions size="small" column={1}>
+          <Descriptions.Item label="宴会名称">{selectedSchedule.banquetName}</Descriptions.Item>
+          <Descriptions.Item label="服务人员">{selectedSchedule.employeeNames?.join('、') || '无'}</Descriptions.Item>
+          <Descriptions.Item label="开始时间">{dayjs(selectedSchedule.startTime).format('YYYY-MM-DD HH:mm')}</Descriptions.Item>
+          <Descriptions.Item label="结束时间">{dayjs(selectedSchedule.endTime).format('YYYY-MM-DD HH:mm')}</Descriptions.Item>
+          <Descriptions.Item label="服务角色">{selectedSchedule.role === 'service' ? '服务人员' : selectedSchedule.role === 'catering' ? '餐饮服务' : '技术支持'}</Descriptions.Item>
+        </Descriptions>
+      )
+    }
+
+    if (scheduleType === 'chef') {
+      return (
+        <Descriptions size="small" column={1}>
+          <Descriptions.Item label="厨师姓名">{selectedSchedule.employeeName}</Descriptions.Item>
+          <Descriptions.Item label="岗位">{selectedSchedule.station}</Descriptions.Item>
+          <Descriptions.Item label="工作时间">{selectedSchedule.startTime} - {selectedSchedule.endTime}</Descriptions.Item>
+          <Descriptions.Item label="关联宴会">{selectedSchedule.banquetName || '餐厅日常'}</Descriptions.Item>
+        </Descriptions>
+      )
+    }
+
+    return null
+  }
 
   const renderCleaningTab = () => (
     <>
@@ -696,7 +1131,7 @@ function Scheduling() {
           dataSource={filteredCleaningSchedules}
           rowKey="id"
           loading={loading}
-          scroll={{ x: 1000 }}
+          scroll={{ x: 1200 }}
           pagination={{
             pageSize: 10,
             showSizeChanger: true,
@@ -790,7 +1225,7 @@ function Scheduling() {
           dataSource={filteredBanquetAssignments}
           rowKey="id"
           loading={loading}
-          scroll={{ x: 1100 }}
+          scroll={{ x: 1300 }}
           pagination={{
             pageSize: 10,
             showSizeChanger: true,
@@ -848,7 +1283,7 @@ function Scheduling() {
           dataSource={filteredChefSchedules}
           rowKey="id"
           loading={loading}
-          scroll={{ x: 1000 }}
+          scroll={{ x: 1200 }}
           pagination={{
             pageSize: 10,
             showSizeChanger: true,
@@ -860,38 +1295,68 @@ function Scheduling() {
     </>
   )
 
-  const tabItems = [
-    {
-      key: 'cleaning',
-      label: (
-        <span>
-          <CalendarOutlined />
-          客房清洁排程
-        </span>
-      ),
-      children: renderCleaningTab()
-    },
-    {
-      key: 'banquet',
-      label: (
-        <span>
-          <TeamOutlined />
-          宴会服务排程
-        </span>
-      ),
-      children: renderBanquetTab()
-    },
-    {
-      key: 'chef',
-      label: (
-        <span>
-          <UserOutlined />
-          厨师排班
-        </span>
-      ),
-      children: renderChefTab()
+  const tabItems = visibleTabs.map(tab => ({
+    ...tab,
+    children: tab.key === 'cleaning' ? renderCleaningTab() : tab.key === 'banquet' ? renderBanquetTab() : renderChefTab()
+  }))
+
+  const renderHistoryList = () => {
+    if (!selectedHistorySchedule || !selectedHistorySchedule.adjustments || selectedHistorySchedule.adjustments.length === 0) {
+      return (
+        <div style={{ textAlign: 'center', padding: '40px 0', color: '#999' }}>
+          <InfoCircleOutlined style={{ fontSize: 48, marginBottom: 16 }} />
+          <p>暂无调整记录</p>
+        </div>
+      )
     }
-  ]
+
+    return (
+      <List
+        itemLayout="vertical"
+        dataSource={selectedHistorySchedule.adjustments}
+        renderItem={(item: AdjustmentRequest) => {
+          const statusInfo = adjustmentStatusMap[item.status] || adjustmentStatusMap.pending
+          const applicant = employees.find(e => e.id === item.employeeId)
+          const supervisor = item.supervisorId ? employees.find(e => e.id === item.supervisorId) : null
+          
+          return (
+            <List.Item key={item.id}>
+              <List.Item.Meta
+                avatar={<Avatar icon={<UserOutlined />} />}
+                title={
+                  <Space>
+                    <span>{applicant?.name || '未知申请人'}</span>
+                    <Tag color={statusInfo.color}>{statusInfo.text}</Tag>
+                  </Space>
+                }
+                description={dayjs(item.createdAt).format('YYYY-MM-DD HH:mm:ss')}
+              />
+              <div style={{ marginTop: 8 }}>
+                <p><strong>调整原因：</strong>{item.reason}</p>
+                <p><strong>调整内容：</strong></p>
+                <div style={{ padding: 12, backgroundColor: '#f5f5f5', borderRadius: 4, marginBottom: 8 }}>
+                  {Object.entries(item.requestedChanges).map(([key, value]) => (
+                    <div key={key} style={{ marginBottom: 4 }}>
+                      <span style={{ color: '#666' }}>{key}：</span>
+                      <span>{typeof value === 'object' ? JSON.stringify(value) : String(value)}</span>
+                    </div>
+                  ))}
+                </div>
+                {item.supervisorComments && (
+                  <p><strong>审批意见：</strong>{item.supervisorComments}</p>
+                )}
+                {supervisor && item.reviewedAt && (
+                  <p style={{ color: '#999', fontSize: 12 }}>
+                    审批人：{supervisor.name} | 审批时间：{dayjs(item.reviewedAt).format('YYYY-MM-DD HH:mm:ss')}
+                  </p>
+                )}
+              </div>
+            </List.Item>
+          )
+        }}
+      />
+    )
+  }
 
   return (
     <div style={{ padding: 24 }}>
@@ -938,6 +1403,42 @@ function Scheduling() {
         </Col>
       </Row>
 
+      <Card style={{ marginBottom: 16 }}>
+        <Row gutter={[16, 16]} align="middle">
+          <Col xs={24} sm={12} md={6}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <ApartmentOutlined style={{ color: '#1890ff' }} />
+              <Text strong>部门视角：</Text>
+              <Select
+                style={{ flex: 1 }}
+                value={departmentFilter}
+                onChange={(value: DepartmentFilter) => setDepartmentFilter(value)}
+              >
+                <Option value="all">全部部门</Option>
+                <Option value="housekeeping">客房部</Option>
+                <Option value="food_beverage">餐饮部</Option>
+                <Option value="engineering">工程部</Option>
+              </Select>
+            </div>
+          </Col>
+          <Col xs={24} sm={12} md={6}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <EyeOutlined style={{ color: '#1890ff' }} />
+              <Text strong>只看我的：</Text>
+              <Switch
+                checked={onlyMine}
+                onChange={setOnlyMine}
+              />
+              {currentUser && (
+                <Tag color="blue" style={{ marginLeft: 8 }}>
+                  <UserOutlined /> {currentUser.name}
+                </Tag>
+              )}
+            </div>
+          </Col>
+        </Row>
+      </Card>
+
       <Card bodyStyle={{ padding: 0 }}>
         <Tabs
           activeKey={activeTab}
@@ -965,26 +1466,7 @@ function Scheduling() {
               确认提交以下排程进行审批：
             </p>
             <div style={{ padding: 16, backgroundColor: '#f5f5f5', borderRadius: 4, marginTop: 16 }}>
-              {scheduleType === 'cleaning' && (
-                <>
-                  <p>房间号：{selectedSchedule.roomNumber}</p>
-                  <p>保洁员：{selectedSchedule.employeeName}</p>
-                  <p>计划时间：{dayjs(selectedSchedule.startTime).format('YYYY-MM-DD HH:mm')}</p>
-                </>
-              )}
-              {scheduleType === 'banquet' && (
-                <>
-                  <p>宴会名称：{selectedSchedule.banquetName}</p>
-                  <p>服务人员：{selectedSchedule.employeeNames?.join('、')}</p>
-                </>
-              )}
-              {scheduleType === 'chef' && (
-                <>
-                  <p>厨师：{selectedSchedule.employeeName}</p>
-                  <p>岗位：{selectedSchedule.station}</p>
-                  <p>工作时间：{selectedSchedule.startTime} - {selectedSchedule.endTime}</p>
-                </>
-              )}
+              {renderOriginalData()}
             </div>
           </div>
         )}
@@ -1001,33 +1483,79 @@ function Scheduling() {
         }}
         okText="提交申请"
         cancelText="取消"
-        width={500}
+        width={700}
       >
-        <Form
-          form={adjustmentForm}
-          layout="vertical"
-        >
-          <Form.Item
-            name="requestedChanges"
-            label="调整内容"
-            rules={[{ required: true, message: '请输入调整内容' }]}
-          >
-            <TextArea
-              rows={3}
-              placeholder="请描述需要调整的内容（如：调整时间、更换人员等）"
-            />
-          </Form.Item>
-          <Form.Item
-            name="reason"
-            label="调整原因"
-            rules={[{ required: true, message: '请输入调整原因' }]}
-          >
-            <TextArea
-              rows={3}
-              placeholder="请说明调整的原因"
-            />
-          </Form.Item>
-        </Form>
+        {selectedSchedule && (
+          <Row gutter={24}>
+            <Col span={12}>
+              <Title level={5} style={{ marginTop: 0 }}>
+                <InfoCircleOutlined style={{ color: '#1890ff', marginRight: 8 }} />
+                原数据
+              </Title>
+              <div style={{ padding: 12, backgroundColor: '#f5f5f5', borderRadius: 4 }}>
+                {renderOriginalData()}
+              </div>
+            </Col>
+            <Col span={12}>
+              <Title level={5} style={{ marginTop: 0 }}>
+                <EditOutlined style={{ color: '#52c41a', marginRight: 8 }} />
+                修改内容
+              </Title>
+              <Form
+                form={adjustmentForm}
+                layout="vertical"
+              >
+                {renderAdjustmentFields()}
+                <Form.Item
+                  name="reason"
+                  label="调整原因"
+                  rules={[{ required: true, message: '请输入调整原因' }]}
+                >
+                  <TextArea
+                    rows={3}
+                    placeholder="请说明调整的原因"
+                  />
+                </Form.Item>
+              </Form>
+            </Col>
+          </Row>
+        )}
+      </Modal>
+
+      <Modal
+        title="调整历史记录"
+        open={historyModalVisible}
+        onCancel={() => {
+          setHistoryModalVisible(false)
+          setSelectedHistorySchedule(null)
+        }}
+        footer={[
+          <Button key="close" onClick={() => {
+            setHistoryModalVisible(false)
+            setSelectedHistorySchedule(null)
+          }}>
+            关闭
+          </Button>
+        ]}
+        width={600}
+      >
+        {selectedHistorySchedule && (
+          <div>
+            <div style={{ marginBottom: 16, paddingBottom: 16, borderBottom: '1px solid #f0f0f0' }}>
+              <Text strong>排程信息：</Text>
+              {scheduleType === 'cleaning' && (
+                <span>房间 {selectedHistorySchedule.roomNumber} - {selectedHistorySchedule.employeeName}</span>
+              )}
+              {scheduleType === 'banquet' && (
+                <span>{selectedHistorySchedule.banquetName}</span>
+              )}
+              {scheduleType === 'chef' && (
+                <span>{selectedHistorySchedule.employeeName} - {selectedHistorySchedule.station}</span>
+              )}
+            </div>
+            {renderHistoryList()}
+          </div>
+        )}
       </Modal>
     </div>
   )

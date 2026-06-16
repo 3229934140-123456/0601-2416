@@ -2,6 +2,7 @@ import PdfMake from 'pdfmake/build/pdfmake'
 import pdfFonts from 'pdfmake/build/vfs_fonts'
 import dayjs from 'dayjs'
 import { statisticsService } from './statisticsService'
+import { maintenanceService } from './maintenanceService'
 import { db } from '@/store/database'
 import type { TDocumentDefinitions } from 'pdfmake/interfaces'
 
@@ -35,6 +36,18 @@ export class PdfService {
     const topBanquets = db.find('banquetBookings', b =>
       dayjs(b.startTime).isSame(startDate, 'month')
     ).sort((a, b) => b.totalAmount - a.totalAmount).slice(0, 5)
+
+    const maintenanceCost = maintenanceService.getMonthlyMaintenanceCost(year, month)
+
+    const purchaseRequests = db.getAll('purchaseRequests')
+    const monthlyPurchaseRequests = purchaseRequests.filter(r =>
+      dayjs(r.createdAt).isSame(startDate, 'month')
+    )
+    const pendingCount = monthlyPurchaseRequests.filter(r => r.status === 'pending').length
+    const approvedCount = monthlyPurchaseRequests.filter(r => r.status === 'approved').length
+    const completedCount = monthlyPurchaseRequests.filter(r => r.status === 'completed').length
+
+    const lowInventoryParts = db.find('spareParts', p => p.quantity <= p.reorderLevel)
 
     const docDefinition: TDocumentDefinitions = {
       content: [
@@ -181,6 +194,89 @@ export class PdfService {
                 this.getEventTypeName(b.eventType),
                 b.guestCount.toString(),
                 b.totalAmount.toLocaleString()
+              ])
+            ]
+          },
+          margin: [0, 0, 0, 20]
+        },
+        {
+          text: '七、维保成本分析',
+          fontSize: 16,
+          bold: true,
+          margin: [0, 10, 0, 10]
+        },
+        {
+          style: 'tableExample',
+          table: {
+            widths: ['*', '*'],
+            body: [
+              ['本月维保总成本', `¥${maintenanceCost.totalCost.toLocaleString()}`],
+              ['人工成本', `¥${maintenanceCost.laborCost.toLocaleString()}`],
+              ['备件成本', `¥${maintenanceCost.partsCost.toLocaleString()}`]
+            ]
+          },
+          margin: [0, 0, 0, 20]
+        },
+        {
+          text: '备件消耗明细',
+          fontSize: 14,
+          bold: true,
+          margin: [0, 10, 0, 10]
+        },
+        {
+          style: 'tableExample',
+          table: {
+            widths: ['*', 'auto', 'auto'],
+            body: [
+              ['备件名称', '使用数量', '成本金额(元)'],
+              ...maintenanceCost.partsUsed.map(p => [
+                p.name,
+                p.quantity.toString(),
+                p.cost.toLocaleString()
+              ])
+            ]
+          },
+          margin: [0, 0, 0, 20]
+        },
+        {
+          text: '采购申请统计',
+          fontSize: 14,
+          bold: true,
+          margin: [0, 10, 0, 10]
+        },
+        {
+          style: 'tableExample',
+          table: {
+            widths: ['*', '*', '*'],
+            body: [
+              ['本月发起数', '已批准数', '已完成数'],
+              [monthlyPurchaseRequests.length.toString(), approvedCount.toString(), completedCount.toString()]
+            ]
+          },
+          margin: [0, 0, 0, 20]
+        },
+        {
+          text: '八、备件库存状态',
+          fontSize: 16,
+          bold: true,
+          margin: [0, 10, 0, 10]
+        },
+        {
+          text: lowInventoryParts.length === 0 ? '当前无低于警戒线的备件' : '以下备件库存低于警戒线，请及时补充：',
+          fontSize: 12,
+          margin: [0, 0, 0, 10]
+        },
+        {
+          style: 'tableExample',
+          table: {
+            widths: ['*', 'auto', 'auto', 'auto'],
+            body: [
+              ['备件名称', '当前库存', '警戒线', '单价(元)'],
+              ...lowInventoryParts.map(p => [
+                p.name,
+                p.quantity.toString(),
+                p.reorderLevel.toString(),
+                p.unitPrice.toLocaleString()
               ])
             ]
           },
